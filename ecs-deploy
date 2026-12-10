@@ -534,6 +534,7 @@ function waitForGreenDeployment {
   done
 
   if [[ "${DEPLOYMENT_SUCCESS}" != "true" ]]; then
+    echo "ERROR: Service deployment did not complete within $TIMEOUT seconds"
     if [[ "${ENABLE_ROLLBACK}" != "false" ]]; then
       rollback
     fi
