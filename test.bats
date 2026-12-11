@@ -686,3 +686,28 @@ EOF
   [ "$output" == "something:tag_123" ]
   echo "output = $output" 1>&2
 }
+
+@test "test allTasksOnTaskDef when every task runs the new task definition" {
+  run allTasksOnTaskDef '{"tasks": [{"taskDefinitionArn": "td:2", "lastStatus": "RUNNING", "healthStatus": "HEALTHY"}, {"taskDefinitionArn": "td:2", "lastStatus": "RUNNING", "healthStatus": "UNKNOWN"}]}' "td:2" 2
+  [ $status -eq 0 ]
+}
+
+@test "test allTasksOnTaskDef while an old task is still wanted" {
+  run allTasksOnTaskDef '{"tasks": [{"taskDefinitionArn": "td:1", "lastStatus": "RUNNING", "healthStatus": "HEALTHY"}, {"taskDefinitionArn": "td:2", "lastStatus": "RUNNING", "healthStatus": "HEALTHY"}]}' "td:2" 1
+  [ $status -ne 0 ]
+}
+
+@test "test allTasksOnTaskDef while the new task is starting" {
+  run allTasksOnTaskDef '{"tasks": [{"taskDefinitionArn": "td:2", "lastStatus": "PROVISIONING", "healthStatus": "UNKNOWN"}]}' "td:2" 1
+  [ $status -ne 0 ]
+}
+
+@test "test allTasksOnTaskDef with an unhealthy new task" {
+  run allTasksOnTaskDef '{"tasks": [{"taskDefinitionArn": "td:2", "lastStatus": "RUNNING", "healthStatus": "UNHEALTHY"}]}' "td:2" 1
+  [ $status -ne 0 ]
+}
+
+@test "test allTasksOnTaskDef with fewer tasks than desired" {
+  run allTasksOnTaskDef '{"tasks": [{"taskDefinitionArn": "td:2", "lastStatus": "RUNNING", "healthStatus": "HEALTHY"}]}' "td:2" 2
+  [ $status -ne 0 ]
+}

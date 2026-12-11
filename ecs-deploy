@@ -21,6 +21,7 @@ AWS_CLI=$(which aws)
 AWS_ECS="$AWS_CLI --output json ecs"
 FORCE_NEW_DEPLOYMENT=false
 SKIP_DEPLOYMENTS_CHECK=false
+WAIT_FOR_DRAIN=true
 RUN_TASK=false
 RUN_TASK_LAUNCH_TYPE=false
 RUN_TASK_PLATFORM_VERSION=false
@@ -66,6 +67,8 @@ Optional arguments:
     --force-new-deployment       Force a new deployment of the service. Default is false.
     --use-latest-task-def        Will use the most recently created task definition as it's base, rather than the last used.
     --skip-deployments-check     Skip deployments check for services that take too long to drain old tasks
+    --no-wait-for-drain          Finish once every task the service wants running is on the new task definition
+                                       and running, without waiting for the old tasks to finish stopping.
     --run-task                   Run created task now. If you set this, service-name are not needed.
     --wait-for-success           Wait for task execution to complete and to receive the exitCode 0.
     --launch-type                The launch type on which to run your task.
@@ -511,6 +514,31 @@ function updateService() {
     fi
 }
 
+# ECS only stops an old task once a new one is healthy (and, behind a load
+# balancer, passing its health checks), and it marks the old task to stop before
+# draining it. So once every task the service wants running is on the primary
+# deployment's task definition and running, the rollout has succeeded; what is
+# left is the old tasks draining.
+function newTasksRunning {
+  SERVICE_JSON=$($AWS_ECS describe-services --services $SERVICE --cluster $CLUSTER)
+  PRIMARY_TASKDEF=$(echo "$SERVICE_JSON" | jq -r '.services[0].deployments[] | select(.status == "PRIMARY") | .taskDefinition')
+  DESIRED=$(echo "$SERVICE_JSON" | jq '.services[0].desiredCount')
+  TASK_ARNS=$($AWS_ECS list-tasks --cluster $CLUSTER --service-name $SERVICE --desired-status RUNNING | jq -r '.taskArns[]')
+  if [ -z "$TASK_ARNS" ]; then
+    TASKS_JSON='{"tasks": []}'
+  else
+    TASKS_JSON=$($AWS_ECS describe-tasks --cluster $CLUSTER --tasks $TASK_ARNS)
+  fi
+  allTasksOnTaskDef "$TASKS_JSON" "$PRIMARY_TASKDEF" "$DESIRED"
+}
+
+# Succeeds when the tasks in $1 (describe-tasks output) number exactly $3, and
+# all are running task definition $2 and not unhealthy.
+function allTasksOnTaskDef {
+  echo "$1" | jq -e --arg td "$2" --argjson desired "$3" \
+    '(.tasks | length) == $desired and all(.tasks[]; .taskDefinitionArn == $td and .lastStatus == "RUNNING" and .healthStatus != "UNHEALTHY")' > /dev/null
+}
+
 function waitForGreenDeployment {
   DEPLOYMENT_SUCCESS="false"
   every=2
@@ -518,11 +546,16 @@ function waitForGreenDeployment {
   echo "Waiting for service deployment to complete..."
   while [ $i -lt $TIMEOUT ]
   do
-    NUM_DEPLOYMENTS=$($AWS_ECS describe-services --services $SERVICE --cluster $CLUSTER | jq "[.services[].deployments[]] | length")
+    if [[ "${WAIT_FOR_DRAIN}" == "false" ]]; then
+      newTasksRunning && DONE=true || DONE=false
+    else
+      # Wait until 1 deployment stays running
+      NUM_DEPLOYMENTS=$($AWS_ECS describe-services --services $SERVICE --cluster $CLUSTER | jq "[.services[].deployments[]] | length")
+      [ $NUM_DEPLOYMENTS -eq 1 ] && DONE=true || DONE=false
+    fi
 
-    # Wait until 1 deployment stays running
     # If the wait time has passed, we need to roll back
-    if [ $NUM_DEPLOYMENTS -eq 1 ]; then
+    if [[ "${DONE}" == "true" ]]; then
       echo "Service deployment successful."
       DEPLOYMENT_SUCCESS="true"
       # Exit the loop.
@@ -705,6 +738,9 @@ if [ "$BASH_SOURCE" == "$0" ]; then
                 ;;
             --skip-deployments-check)
                 SKIP_DEPLOYMENTS_CHECK=true
+                ;;
+            --no-wait-for-drain)
+                WAIT_FOR_DRAIN=false
                 ;;
             --run-task)
                 RUN_TASK=true
